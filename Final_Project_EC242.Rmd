@@ -1,0 +1,297 @@
+---
+title: "Final Project"
+author: "Daniel Lane, Rafid Al-Sewari, Alveera Ahmed"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output: 
+ pdf_document:
+     pandoc_args: ["--extract-media", "."]
+---
+
+
+```{r setup, include=TRUE, echo = FALSE}
+# Leave this chunk as it is. It sets defaults for subsequent chunks.
+# The "echo" option tells Rmarkdown whether or not it should show the code in the chunk.
+# Setting echo = TRUE outputs both the code and the results
+knitr::opts_chunk$set(echo = TRUE,
+                     collapse = TRUE,
+                     warning = FALSE, message = FALSE, error = FALSE,
+                     fig.align = 'center')
+```
+## Introduction: 
+  Within this analysis we will research the connection between a countries location and its life expectancy while controlling for its expected GDP. In researching this topic we wish to understand how a countries region and wealth can impact the lives of its people. To complete this task we have taken expected GDP data and Life expectancy data and merged them in order to graph the changing life expectancy overtime as well as show which regions and countries are still struggling in this regard. Finally, we employ a machine learning approach using LASSO regression to predict life expectancy. By incorporating complex interactions between time, economic output, and regional characteristics, we aim to build a robust model that accurately forecasts health outcomes. We validate this model using a hold-out evaluation sample to ensure our results are generalizable and effectively minimize prediction error.
+## Data:
+
+  This analysis utilizes two publicly available datasets: the Maddison Project Database, which provides historical GDP per capita estimates, and the United Nations World Population Prospects life expectancy data, both of which contain country-level observations from 1950 onward. We merged these datasets on country identifiers and year to link economic prosperity measures to health outcomes across countries and time. The original Maddison Project Data contained 21,586 observations, and the United Nations World Population Prospects dataset contained 18,722 observations.
+
+  Missing data was handled by removing observations where both GDP per capita and life expectancy were absent, while retaining observations with at least one valid measure to maximize sample coverage. In addition, we generated categorical variables, including income-level classifications and life-expectancy categories, to facilitate analysis. Income levels were defined as: low (less than 2,000), medium (less than 8,000), and high (8,000 or above), and ife expectancy categories were defined as: low (less than 55), medium (less than 70), and high (70 or above). The final dataset contains 11,545 observations across multiple countries and decades, revealing substantial variation in both economic development and health outcomes that reflects global inequality and diverse development trajectories during this period.
+
+
+```{r}
+library(dplyr)
+
+# Load and merge data
+gdp_data <- read.csv("gdp-per-capita-maddison-project-database.csv")
+life_exp_data <- read.csv("life-expectancy-unwpp.csv")
+
+merged_data <- gdp_data %>%
+  select(-matches("annotations")) %>%
+  inner_join(life_exp_data, by = c("Entity", "Code", "Year")) %>%
+  rename(life_expectancy = matches("life_expectancy"))
+
+# Check missing data
+colSums(is.na(merged_data))
+
+# Clean: remove rows missing both key variables
+cleaned_data <- merged_data %>%
+  filter(!(is.na(gdp_per_capita) & is.na(life_expectancy))) %>%
+  mutate(
+    
+    
+    # Create GDP categories
+    gdp_category = case_when(
+      is.na(gdp_per_capita) ~ NA_character_,
+      gdp_per_capita < 2000 ~ "Low",
+      gdp_per_capita < 8000 ~ "Medium",
+      TRUE ~ "High"
+    ),
+    
+    # Create life expectancy categories
+    life_exp_category = case_when(
+      is.na(life_expectancy) ~ NA_character_,
+      life_expectancy < 55 ~ "Low",
+      life_expectancy < 70 ~ "Medium",
+      TRUE ~ "High"
+    )
+  )
+
+# Summary
+nrow(cleaned_data)
+n_distinct(cleaned_data$Entity)
+table(cleaned_data$gdp_category, useNA = "ifany")
+table(cleaned_data$life_exp_category, useNA = "ifany")
+
+cleaned_data
+```
+
+## Analysis:
+  From looking at Figures 1 and 2 it can be seen that in the current year according to our subjective definitions of "low", "medium", and "high", many countries are doing well with most of the regions being determined as "high". However, certain regions such as Sub-Saharan Africa can be seen ranking as low in both life expectancy and GDP even in recent times. There also seems to be a correlation between gdp and life expectancy as many countries with "medium" life expectancy also overlap with countries with "low" and "medium" GDP. While this is only looking at 2022 when expanding this across time within Figure 3, it can be seen that overall every region has been increase its life expectancy over time with North America showing the most growth overtime. 
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(sf)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(countrycode)
+
+cleaned_data$Region <- countrycode(cleaned_data$Entity,
+                           origin = "country.name",
+                           destination = "region")
+
+
+color_blind_friendly_cols <-
+  c("#E69F00", "#56B4E9", "#009E73",
+    "#F0E442", "#0072B2", "#D55E00", "#CC79A7", '#5D3A9B', '#E66100', '#40B0A6')
+
+world <- ne_countries(scale = "medium", returnclass = "sf")
+
+data_2022 <- cleaned_data %>%
+  filter(Year == 2022)
+
+map_data <- world %>%
+  left_join(data_2022, by = c("iso_a3" = "Code"))
+
+ggplot(map_data) +
+  geom_sf(aes(fill = life_exp_category), color = "black", size = 0.1) +
+  scale_fill_manual(values = c(
+    "Low" = color_blind_friendly_cols[2],
+    "Medium" = color_blind_friendly_cols[1],
+    "High" = color_blind_friendly_cols[3]
+  )) +
+  labs(title = "Life Expectancy Categories in 2022 (Figure 1)") +
+  theme_minimal()
+
+ggplot(map_data) +
+  geom_sf(aes(fill = gdp_category), color = "black", size = 0.1) +
+  scale_fill_manual(values = c(
+    "Low" = color_blind_friendly_cols[2],
+    "Medium" = color_blind_friendly_cols[1],
+    "High" = color_blind_friendly_cols[3]
+  )) +
+  labs(title = "GDP Categories in 2022 (Figure 2)") +
+  theme_minimal()
+```
+
+
+```{r lifeexp-plot, fig.width=12, fig.height=8}
+
+ggplot(cleaned_data |> filter(!is.na(Region)),
+       aes(x = Year, y = life_expectancy)) +
+
+  geom_line(aes(group = Entity), color = "#999999", alpha = 0.4) +
+
+  stat_summary(aes(color = Region), fun = mean,
+               geom = "line", linewidth = 1.1) +
+
+  facet_wrap(~ Region, ncol = 3, scales = "free_y") +
+
+  scale_color_manual(values = color_blind_friendly_cols) +
+
+  labs(
+    title = "Life Expectancy Over Time (1950–2022) by Region (Figure 3)",
+    subtitle = "Gray lines Represent the Individual Countries",
+    x = "Year",
+    y = "Life Expectancy (years)"
+  ) +
+
+  theme_minimal(base_size = 16)
+```
+
+```{r}
+library(dplyr)
+library(glmnet)
+library(Matrix)     
+library(ggplot2)
+library(tibble)
+
+set.seed(1234)
+
+# prepare dataframe 
+df <- cleaned_data %>%
+  select(Entity, Year, life_expectancy, gdp_per_capita, gdp_category, Region) %>%
+  filter(
+    !is.na(life_expectancy),
+    !is.na(Year),
+    !is.na(gdp_per_capita),
+    !is.na(gdp_category),
+    !is.na(Region),
+    !is.na(Entity)
+  ) %>%
+  mutate(
+    gdp_category = as.factor(gdp_category),
+    Region = as.factor(Region),
+    Entity = as.factor(Entity)
+  )
+
+n <- nrow(df)
+if(n < 30) warning("small sample (n = ", n, "). results may be unstable.")
+
+# hold out 10% evaluation sample
+n_eval <- ceiling(0.10 * n)
+eval_idx <- sample(seq_len(n), size = n_eval, replace = FALSE)
+train_df <- df[-eval_idx, , drop = FALSE]
+eval_df  <- df[ eval_idx, , drop = FALSE]
+
+# 3) moderately-complex formula (option B)
+formula_B <- life_expectancy ~ 
+  poly(Year, 2, raw = TRUE) * gdp_per_capita +
+  poly(Year, 2, raw = TRUE) * Region +
+  gdp_per_capita * Region +
+  gdp_category +
+  Entity
+
+# create sparse model matrices on the FULL dataset first
+full_x <- sparse.model.matrix(formula_B, data = df)[, -1, drop = FALSE]
+full_y <- df$life_expectancy
+
+# split using the index 
+x_train <- full_x[-eval_idx, , drop = FALSE]
+y_train <- full_y[-eval_idx]
+
+x_eval <- full_x[eval_idx, , drop = FALSE]
+y_eval <- full_y[eval_idx]
+
+# run lasso with 10-fold CV
+cv_fit <- cv.glmnet(
+  x = x_train,
+  y = y_train,
+  alpha = 1,
+  nfolds = 10,
+  standardize = TRUE
+)
+
+# extract lambda sequence and cv MSE 
+lambda_seq <- cv_fit$glmnet.fit$lambda
+cv_mse <- cv_fit$cvm
+test_rmse <- sqrt(cv_mse)
+
+# compute training RMSE for each lambda on full training set
+train_rmse <- sapply(lambda_seq, function(lam) {
+  preds_train <- predict(cv_fit$glmnet.fit, s = lam, newx = x_train)
+  sqrt(mean((y_train - preds_train)^2))
+})
+
+plot_df <- tibble(
+  lambda = lambda_seq,
+  complexity = -log(lambda_seq),   
+  train_rmse = train_rmse,
+  test_rmse = test_rmse
+)
+
+# find optimal lambda 
+opt_lambda <- cv_fit$lambda.min
+opt_complexity <- -log(opt_lambda)
+opt_test_rmse <- test_rmse[which.min(abs(lambda_seq - opt_lambda))]
+
+# plot train & test RMSE vs complexity 
+p <- ggplot(plot_df, aes(x = complexity)) +
+  geom_line(aes(y = train_rmse, color = "train rmse"), size = 1) +
+  geom_line(aes(y = test_rmse, color = "test rmse"), size = 1) +
+  geom_vline(xintercept = opt_complexity, linetype = "dashed") +
+  annotate("point", x = opt_complexity, y = opt_test_rmse, size = 2) +
+  annotate("text", x = opt_complexity, y = opt_test_rmse, 
+           label = paste0("opt lambda\n- log(lambda)=", round(opt_complexity,2)), 
+           hjust = -0.1, vjust = -0.6, size = 3) +
+  labs(
+    title = "train vs test rmse across lambda (lasso)",
+    subtitle = "x = -log(lambda) so higher = more complex",
+    x = "-log(lambda) (model complexity)",
+    y = "rmse",
+    color = ""
+  ) +
+  scale_color_manual(values = c("train rmse" = "steelblue", "test rmse" = "firebrick")) +
+  theme_minimal(base_size = 13)
+
+print(p)
+
+# final fit at optimal lambda and evaluation RMSE on hold-out 10%
+final_fit <- glmnet(
+  x = x_train,
+  y = y_train,
+  alpha = 1,
+  lambda = opt_lambda,
+  standardize = TRUE
+)
+
+pred_eval <- predict(final_fit, s = opt_lambda, newx = x_eval)
+eval_rmse <- sqrt(mean((y_eval - pred_eval)^2))
+
+# print concise results 
+cat("total obs:", n, "\n")
+cat("training obs:", n - n_eval, "\n")
+cat("evaluation obs:", n_eval, "\n\n")
+cat("optimal lambda (lambda.min):", signif(opt_lambda, 6), "\n")
+cat("test rmse (cv) at opt lambda:", round(opt_test_rmse, 4), "\n")
+cat("evaluation rmse (10% holdout):", round(as.numeric(eval_rmse), 4), "\n\n")
+
+# small table of lambda vs rmse for reporting
+print(plot_df %>% arrange(complexity) %>% head(10) %>% mutate(across(c(train_rmse, test_rmse), ~round(.,4))))
+
+```
+## To predict life expectancy, we employed a LASSO regression model, which is well-suited for variable selection in high-dimensional data. We began with a complex model specification that included quadratic time trends to capture non-linear growth, interactions between GDP and Region to account for varying economic returns across geographies, and country-specific fixed effects (Entity) to control for unobserved time-invariant heterogeneity. We utilized 10-fold cross-validation on the training set to tune the regularization parameter.
+
+## Figure 4 illustrates the model's performance, plotting both Training RMSE and Testing (CV) RMSE against model complexity. As complexity increases (moving right on the x-axis), the Training RMSE decreases continuously, while the Test RMSE follows a canonical U-shape, allowing us to identify the optimal level of complexity that minimizes out-of-sample error. Using the optimal $\lambda$, we applied the model to our held-out 10% evaluation sample. The final Evaluation RMSE was 3.6407 . This indicates that, on average, our model’s predictions deviate from the actual life expectancy by approximately 3.6407 years, suggesting a strong predictive capability given the diverse global dataset.
+
+
+
+
+
+
+
+
+
+
+
+
+##
+
